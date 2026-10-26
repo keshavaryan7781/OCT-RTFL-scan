@@ -1,0 +1,103 @@
+#!/bin/bash
+#PBS -N oct-abc-healthy
+#PBS -q gpu
+#PBS -l select=1:ncpus=2:ngpus=1:mem=16gb
+#PBS -l place=exclhost
+#PBS -l walltime=01:00:00
+#PBS -j oe
+set -Ee -o pipefail
+: "${PBS_JOBID:?Submit with qsub, not bash}"
+cd "$HOME/OCT-RTFL"
+mkdir -p outputs/logs
+exec >> "outputs/logs/auto_abc_${PBS_JOBID}.log" 2>&1
+on_exit() {
+    rc=$?
+    trap - EXIT
+    if [ "$rc" -ne 0 ]; then
+        echo "FAILED: exit=$rc; see checks above. No GPU reset was attempted."
+        nvidia-smi || true
+    fi
+    date
+    exit "$rc"
+}
+trap on_exit EXIT
+date
+hostname
+command -v flock >/dev/null
+exec 9> outputs/logs/Dataset501_fold0.lock
+flock -n 9 || { echo "Another cooperating job holds the model lock."; exit 1; }
+# Capture the scheduler environment before conda activation.
+export OCT_SCHED_MASK_PRESENT="${CUDA_VISIBLE_DEVICES+x}"
+export OCT_SCHED_MASK="${CUDA_VISIBLE_DEVICES-}"
+source "$HOME/miniconda3/etc/profile.d/conda.sh"
+conda activate oct_sam
+set -u
+PYTHON="$HOME/miniconda3/envs/oct_sam/bin/python"
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+export nnUNet_raw="$PWD/nnUNet_raw" nnUNet_preprocessed="$PWD/nnUNet_preprocessed" nnUNet_results="$PWD/nnUNet_results"
+export nnUNet_compile=false PYTHONUNBUFFERED=1 MPLBACKEND=Agg
+# The selector runs without importing torch. Every CUDA probe is a fresh process.
+selected_gpu="$("$PYTHON" - <<'PY'
+import os, re, subprocess, sys
+def log(s): print(s, file=sys.stderr, flush=True)
+def run(cmd, timeout=20):
+    return subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT, timeout=timeout).strip()
+def stop(message):
+    log('STOP: '+message); raise SystemExit(1)
+job=os.environ['PBS_JOBID']
+try:
+    status=run(['qstat','-f',job])
+except Exception as exc:
+    stop(f'Cannot verify active job allocation: {exc}')
+log(status)
+match=re.search(r'^\s*Resource_List\.place\s*=\s*(\S+)',status,re.M)
+if not match or 'exclhost' not in match.group(1).split(':'):
+    stop('Exclusive host placement was not confirmed. No unassigned GPU will be selected.')
+if os.environ.get('OCT_SCHED_MASK_PRESENT') == 'x':
+    mask=os.environ.get('OCT_SCHED_MASK','').strip()
+    if not mask or mask == '-1': stop('Scheduler supplied an empty/disabled GPU mask.')
+    candidates=[s.strip() for s in mask.split(',')]
+    log('Respecting scheduler GPU mask: '+mask)
+else:
+    if os.environ.get('PBS_GPUFILE'):
+        stop('PBS_GPUFILE assignment present without a mask; refusing to guess its mapping.')
+    if run(['hostname','-s']) != 'rachel-gpu': stop('Unexpected host for fallback GPU discovery.')
+    candidates=run(['nvidia-smi','--query-gpu=uuid','--format=csv,noheader']).splitlines()
+    log('Exclusive host job without a scheduler GPU mask: testing idle physical GPUs in listed order.')
+probe='''import torch
+assert torch.cuda.is_available() and torch.cuda.device_count()==1, 'Expected one CUDA device'
+free,_=torch.cuda.mem_get_info(0)
+assert free>=6*1024**3, 'Less than 6 GiB free VRAM'
+a=torch.ones((64,64),device='cuda')
+b=a@a
+torch.cuda.synchronize()
+assert bool(torch.all(b==64).item()), 'CUDA numerical smoke test failed'
+print('PASS',torch.cuda.get_device_name(0),round(free/1024**3,2),'GiB free')
+'''
+for token in candidates:
+    if not re.fullmatch(r'(?:\d+|GPU-[0-9a-fA-F-]+)', token):
+        log(f'Skipping unsupported GPU identifier: {token!r}'); continue
+    try:
+        uuid=run(['nvidia-smi','-i',token,'--query-gpu=uuid','--format=csv,noheader'])
+        ecc=run(['nvidia-smi','-i',uuid,'--query-gpu=ecc.errors.uncorrected.volatile.total','--format=csv,noheader,nounits'])
+        if not ecc.isdigit() or int(ecc)!=0:
+            log(f'Skipping {uuid}: uncorrected volatile ECC count {ecc!r}'); continue
+        processes=run(['nvidia-smi','-i',uuid,'--query-compute-apps=pid','--format=csv,noheader,nounits'])
+        if processes.strip():
+            log(f'Skipping busy GPU {uuid}: compute processes {processes}'); continue
+        env=os.environ.copy(); env['CUDA_VISIBLE_DEVICES']=uuid
+        result=subprocess.run([sys.executable,'-c',probe],env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=60)
+        log(f'{uuid}: {result.stdout.strip()}')
+        if result.returncode: continue
+        print(uuid,flush=True)
+        break
+    except Exception as exc:
+        log(f'GPU check failed for {token}: {exc}')
+else:
+    stop('No idle working GPU within the permitted candidates. Inference was not started.')
+PY
+)"
+export CUDA_VISIBLE_DEVICES="$selected_gpu"
+echo "Selected CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES"
+nvidia-smi
+"$PYTHON" src/run_oct_abc.py
