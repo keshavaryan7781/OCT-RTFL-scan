@@ -1,0 +1,90 @@
+#!/bin/bash
+#PBS -N oct-sam-abc
+#PBS -q gpu
+#PBS -l select=1:ncpus=2:ngpus=1:mem=16gb
+#PBS -l place=scatter:shared
+#PBS -l walltime=01:00:00
+#PBS -j oe
+
+set -Ee -o pipefail
+: "${PBS_JOBID:?Submit with qsub, not bash}"
+
+cd "$HOME/OCT-RTFL"
+mkdir -p outputs/logs
+
+log_file="$PWD/outputs/logs/auto_abc_${PBS_JOBID}.log"
+exec >> "$log_file" 2>&1
+
+on_exit() {
+    rc=$?
+    trap - EXIT
+
+    if [ "$rc" -ne 0 ]; then
+        echo "FAILED: exit=$rc; inspect the preceding error."
+        nvidia-smi || true
+    fi
+
+    date
+    exit "$rc"
+}
+trap on_exit EXIT
+
+date
+hostname
+
+# Coordinate with the existing training/test scripts.
+command -v flock >/dev/null
+exec 9> outputs/logs/Dataset501_fold0.lock
+
+if ! flock -n 9; then
+    echo "Another cooperating job holds the model's lock."
+    exit 1
+fi
+
+# Preserve any incoming scheduler GPU mask.
+mask_present="${CUDA_VISIBLE_DEVICES+x}"
+incoming_mask="${CUDA_VISIBLE_DEVICES-}"
+
+source "$HOME/miniconda3/etc/profile.d/conda.sh"
+conda activate oct_sam
+set -u
+
+export nnUNet_raw="$PWD/nnUNet_raw"
+export nnUNet_preprocessed="$PWD/nnUNet_preprocessed"
+export nnUNet_results="$PWD/nnUNet_results"
+
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export NUMEXPR_NUM_THREADS=1
+export nnUNet_compile=false
+export PYTHONUNBUFFERED=1
+export MPLBACKEND=Agg
+
+if [ "$mask_present" = x ]; then
+    export CUDA_VISIBLE_DEVICES="$incoming_mask"
+else
+    if [ "$(hostname -s)" != rachel-gpu ] ||
+       [ -n "${PBS_GPUFILE:-}" ]; then
+        echo "Unrecognized GPU assignment; stopping."
+        exit 1
+    fi
+
+    gpu_uuid="$(
+        nvidia-smi -i 1 --query-gpu=uuid --format=csv,noheader
+    )"
+
+    if [[ ! "$gpu_uuid" =~ ^GPU-[[:xdigit:]-]+$ ]]; then
+        echo "Could not identify physical GPU 1."
+        exit 1
+    fi
+
+    export CUDA_VISIBLE_DEVICES="$gpu_uuid"
+fi
+
+echo "CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES"
+nvidia-smi
+
+
+
+"$HOME/miniconda3/envs/oct_sam/bin/python" src/run_oct_abc.py
