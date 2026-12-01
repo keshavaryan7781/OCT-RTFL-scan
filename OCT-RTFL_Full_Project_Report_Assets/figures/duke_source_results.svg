@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="510" viewBox="0 0 1500 510">
+<rect width="100%" height="100%" fill="white"/>
+<text x="750" y="40" font-family="Arial, sans-serif" font-size="27" fill="#17324d" text-anchor="middle" font-weight="bold">Duke source evaluation | held-out subjects, expert-label reference</text>
+<text x="750" y="72" font-family="Arial, sans-serif" font-size="16" fill="#64748b" text-anchor="middle" font-weight="normal">Test set: 22 scans from two held-out subjects · pixel metrics are not micrometres</text>
+<text x="257.5" y="108" font-family="Arial, sans-serif" font-size="19" fill="#17324d" text-anchor="middle" font-weight="bold">Region overlap (Dice)</text>
+<line x1="55" y1="425" x2="460" y2="425" stroke="#d8e1e8"/>
+<text x="43" y="430" font-family="Arial, sans-serif" font-size="13" fill="#64748b" text-anchor="end" font-weight="normal">0.00</text>
+<line x1="55" y1="350.0" x2="460" y2="350.0" stroke="#d8e1e8"/>
+<text x="43" y="355.0" font-family="Arial, sans-serif" font-size="13" fill="#64748b" text-anchor="end" font-weight="normal">0.25</text>
+<line x1="55" y1="275.0" x2="460" y2="275.0" stroke="#d8e1e8"/>
+<text x="43" y="280.0" font-family="Arial, sans-serif" font-size="13" fill="#64748b" text-anchor="end" font-weight="normal">0.50</text>
+<line x1="55" y1="200.0" x2="460" y2="200.0" stroke="#d8e1e8"/>
+<text x="43" y="205.0" font-family="Arial, sans-serif" font-size="13" fill="#64748b" text-anchor="end" font-weight="normal">0.75</text>
+<line x1="55" y1="125" x2="460" y2="125" stroke="#d8e1e8"/>
+<text x="43" y="130" font-family="Arial, sans-serif" font-size="13" fill="#64748b" text-anchor="end" font-weight="normal">1.00</text>
+<rect x="155" y="163.94" width="95" height="261.06" rx="3" fill="#64748b"/>
+<text x="202" y="153.94" font-family="Arial, sans-serif" font-size="15" fill="#17324d" text-anchor="middle" font-weight="bold">0.8702</text>
+<text x="202" y="450" font-family="Arial, sans-serif" font-size="14" fill="#64748b" text-anchor="middle" font-weight="normal">Validation</text>
+<rect x="320" y="157.85000000000002" width="95" height="267.15" rx="3" fill="#168f91"/>
+<text x="367" y="147.85000000000002" font-family="Arial, sans-serif" font-size="15" fill="#17324d" text-anchor="middle" font-weight="bold">0.8905</text>
+<text x="367" y="450" font-family="Arial, sans-serif" font-size="14" fill="#64748b" text-anchor="middle" font-weight="normal">Held-out test</text>
+<text x="257.5" y="480" font-family="Arial, sans-serif" font-size="14" fill="#64748b" text-anchor="middle" font-weight="normal">Mean per-scan Dice</text>
+<text x="832.5" y="108" font-family="Arial, sans-serif" font-size="19" fill="#17324d" text-anchor="middle" font-weight="bold">Boundary and thickness MAE (pixels)</text>
+<line x1="545" y1="425.0" x2="1120" y2="425.0" stroke="#d8e1e8"/>
+<text x="535" y="430.0" font-family="Arial, sans-serif" font-size="13" fill="#64748b" text-anchor="end" font-weight="normal">0.0</text>
+<line x1="545" y1="350.0" x2="1120" y2="350.0" stroke="#d8e1e8"/>
+<text x="535" y="355.0" font-family="Arial, sans-serif" font-size="13" fill="#64748b" text-anchor="end" font-weight="normal">0.5</text>
+<line x1="545" y1="275.0" x2="1120" y2="275.0" stroke="#d8e1e8"/>
+<text x="535" y="280.0" font-family="Arial, sans-serif" font-size="13" fill="#64748b" text-anchor="end" font-weight="normal">1.0</text>
+<line x1="545" y1="200.0" x2="1120" y2="200.0" stroke="#d8e1e8"/>
+<text x="535" y="205.0" font-family="Arial, sans-serif" font-size="13" fill="#64748b" text-anchor="end" font-weight="normal">1.5</text>
+<line x1="545" y1="125.0" x2="1120" y2="125.0" stroke="#d8e1e8"/>
+<text x="535" y="130.0" font-family="Arial, sans-serif" font-size="13" fill="#64748b" text-anchor="end" font-weight="normal">2.0</text>
+<rect x="601" y="277.475" width="48" height="147.525" rx="2" fill="#64748b"/>
+<text x="625" y="270.475" font-family="Arial, sans-serif" font-size="12" fill="#17324d" text-anchor="middle" font-weight="bold">0.984</text>
+<rect x="661" y="265.1" width="48" height="159.9" rx="2" fill="#168f91"/>
+<text x="685" y="258.1" font-family="Arial, sans-serif" font-size="12" fill="#17324d" text-anchor="middle" font-weight="bold">1.066</text>
+<text x="655" y="450" font-family="Arial, sans-serif" font-size="14" fill="#64748b" text-anchor="middle" font-weight="normal">ILM</text>
+<rect x="781" y="197.93" width="48" height="227.07" rx="2" fill="#64748b"/>
+<text x="805" y="190.93" font-family="Arial, sans-serif" font-size="12" fill="#17324d" text-anchor="middle" font-weight="bold">1.514</text>
+<rect x="841" y="259.355" width="48" height="165.645" rx="2" fill="#168f91"/>
+<text x="865" y="252.35500000000002" font-family="Arial, sans-serif" font-size="12" fill="#17324d" text-anchor="middle" font-weight="bold">1.104</text>
+<text x="835" y="450" font-family="Arial, sans-serif" font-size="14" fill="#64748b" text-anchor="middle" font-weight="normal">NFL/GCL</text>
+<rect x="961" y="177.56" width="48" height="247.44" rx="2" fill="#64748b"/>
+<text x="985" y="170.56" font-family="Arial, sans-serif" font-size="12" fill="#17324d" text-anchor="middle" font-weight="bold">1.650</text>
+<rect x="1021" y="220.41500000000002" width="48" height="204.58499999999998" rx="2" fill="#168f91"/>
+<text x="1045" y="213.41500000000002" font-family="Arial, sans-serif" font-size="12" fill="#17324d" text-anchor="middle" font-weight="bold">1.364</text>
+<text x="1015" y="450" font-family="Arial, sans-serif" font-size="14" fill="#64748b" text-anchor="middle" font-weight="normal">Thickness</text>
+<rect x="660" y="474" width="14" height="14" fill="#64748b"/>
+<text x="681" y="486" font-family="Arial, sans-serif" font-size="13" fill="#64748b" text-anchor="start" font-weight="normal">Validation</text>
+<rect x="815" y="474" width="14" height="14" fill="#168f91"/>
+<text x="836" y="486" font-family="Arial, sans-serif" font-size="13" fill="#64748b" text-anchor="start" font-weight="normal">Test</text>
+<text x="1317.5" y="108" font-family="Arial, sans-serif" font-size="18" fill="#17324d" text-anchor="middle" font-weight="bold">Eligible-column coverage</text>
+<line x1="1190" y1="425.0" x2="1445" y2="425.0" stroke="#d8e1e8"/>
+<text x="1181" y="430.0" font-family="Arial, sans-serif" font-size="12" fill="#64748b" text-anchor="end" font-weight="normal">95%</text>
+<line x1="1190" y1="365.0" x2="1445" y2="365.0" stroke="#d8e1e8"/>
+<text x="1181" y="370.0" font-family="Arial, sans-serif" font-size="12" fill="#64748b" text-anchor="end" font-weight="normal">96%</text>
+<line x1="1190" y1="305.0" x2="1445" y2="305.0" stroke="#d8e1e8"/>
+<text x="1181" y="310.0" font-family="Arial, sans-serif" font-size="12" fill="#64748b" text-anchor="end" font-weight="normal">97%</text>
+<line x1="1190" y1="245.0" x2="1445" y2="245.0" stroke="#d8e1e8"/>
+<text x="1181" y="250.0" font-family="Arial, sans-serif" font-size="12" fill="#64748b" text-anchor="end" font-weight="normal">98%</text>
+<line x1="1190" y1="185.0" x2="1445" y2="185.0" stroke="#d8e1e8"/>
+<text x="1181" y="190.0" font-family="Arial, sans-serif" font-size="12" fill="#64748b" text-anchor="end" font-weight="normal">99%</text>
+<line x1="1190" y1="125.0" x2="1445" y2="125.0" stroke="#d8e1e8"/>
+<text x="1181" y="130.0" font-family="Arial, sans-serif" font-size="12" fill="#64748b" text-anchor="end" font-weight="normal">100%</text>
+<rect x="1238" y="141.90200000000004" width="63" height="283.09799999999996" rx="2" fill="#64748b"/>
+<text x="1269" y="132.90200000000004" font-family="Arial, sans-serif" font-size="12" fill="#17324d" text-anchor="middle" font-weight="bold">99.7183%</text>
+<text x="1269" y="450" font-family="Arial, sans-serif" font-size="13" fill="#64748b" text-anchor="middle" font-weight="normal">Validation</text>
+<rect x="1350" y="146.71400000000034" width="63" height="278.28599999999966" rx="2" fill="#168f91"/>
+<text x="1381" y="137.71400000000034" font-family="Arial, sans-serif" font-size="12" fill="#17324d" text-anchor="middle" font-weight="bold">99.6381%</text>
+<text x="1381" y="450" font-family="Arial, sans-serif" font-size="13" fill="#64748b" text-anchor="middle" font-weight="normal">Test</text>
+</svg>

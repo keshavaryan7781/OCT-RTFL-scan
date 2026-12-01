@@ -1,0 +1,17 @@
+{
+  "scans": 24,
+  "scans_missing_positive_points": 21,
+  "positive_points_missed": 50,
+  "positive_points_total": 192,
+  "scans_including_negative_points": 4,
+  "negative_points_included": 6,
+  "median_area_change_pct": -21.700084921167967,
+  "area_change_range_pct": [
+    -40.28722600151171,
+    -7.252417472490835
+  ],
+  "median_baseline_missing_pct": 1.792828685258964,
+  "median_sam_missing_pct": 16.08565737051793,
+  "median_sam_multiple_pct": 17.430278884462155,
+  "sam_multiple_gt_baseline_scans": 24
+}
