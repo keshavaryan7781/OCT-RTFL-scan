@@ -1,357 +1,380 @@
-# OCT-RTFL: Retinal Nerve Fibre Layer Segmentation in OCT
+<h1 align="center">OCT-RTFL</h1>
+<p align="center"><b>Retinal nerve fibre layer segmentation in OCT, and an honest look at what happens when the scanner changes</b></p>
 
-Segmenting the retinal nerve fibre layer (RNFL, also called NFL) in optical coherence tomography (OCT) B-scans with **nnU-Net v2**, and studying how a model trained on one public dataset behaves on a second, unlabelled clinical collection.
+<p align="center">
+  <img alt="nnU-Net v2" src="https://img.shields.io/badge/nnU--Net-v2.8.1-2f7f86">
+  <img alt="PyTorch" src="https://img.shields.io/badge/PyTorch-2.5.1-2f7f86">
+  <img alt="SAM 2.1" src="https://img.shields.io/badge/SAM-2.1%20Hiera%20S-2f7f86">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.10-2f7f86">
+  <img alt="Status" src="https://img.shields.io/badge/status-phase%201%20complete-e09a2b">
+</p>
 
-| | Result |
-|---|---|
-| Held-out Duke test Dice (2 unseen subjects, 22 scans) | **0.8905** |
-| Thickness MAE / signed bias | **1.3639 px** / **+0.2696 px** |
-| Evaluable-column coverage | **99.64%** |
-| Target collection (1,025 scans, no expert labels) | Structural diagnostics only. **Target accuracy is not yet measured.** |
-
-> **Status:** the source-domain phase is complete and measured against expert labels. The target-domain phase is diagnostic: no expert labels exist for those scans, so no target accuracy is claimed. The [proposed work](#proposed-work) section lists what comes next.
+<p align="center">
+  <img src="docs/figures/surface_audit_00089.png" width="900" alt="Raw nnU-Net mask, surface-selected mask and removed pixels on a target scan">
+  <br><sub><i>One target scan (target_00089). Clockwise from top left: the input B-scan; the raw nnU-Net mask, which also marks a deeper band; the pixels removed by the surface gate (red); the mask that is kept. There are no expert labels for this scan.</i></sub>
+</p>
 
 ---
+
+## At a glance
+
+| | |
+|---|---|
+| **Task** | Segment the retinal nerve fibre layer (RNFL / NFL) in 2D OCT B-scans and extract ILM and NFL/GCL boundaries and layer thickness |
+| **Model** | nnU-Net v2, 2D PlainConvUNet with 8 stages, trained on the public Duke 2015 dataset |
+| **Source result** | **Dice 0.8905** on two held-out subjects · thickness MAE **1.36 px** · column coverage **99.64%** |
+| **Transfer finding** | On 1,025 scans from a different scanner, only **33.19%** of columns give one clean layer at native size; resizing raises this to **67.43%** |
+| **Post-processing** | Image-derived surface gate: a dynamic-programming path traced along the top edge of the retina |
+| **Also tested** | SAM 2.1 point prompts and one refinement pass, CLAHE, native-pixel crops, reflected edge context |
+| **Status** | Source phase is complete and measured against expert labels. The target phase is diagnostic only: **no target accuracy is claimed** until expert labels exist. |
+
+> [!IMPORTANT]
+> The Duke numbers are **accuracy** against expert labels. Every target number is a **structural diagnostic**, because the target scans have no expert labels. This README keeps the two apart throughout.
 
 ## Contents
 
-1. [Why the RNFL](#why-the-rnfl)
-2. [Research question](#research-question)
-3. [Datasets](#datasets)
-4. [Pipeline architecture](#pipeline-architecture)
-5. [Model](#model)
-6. [Evaluation](#evaluation)
-7. [Results: source domain (Duke)](#results-source-domain-duke)
-8. [Results: target domain (domain shift)](#results-target-domain-domain-shift)
-9. [Tech stack](#tech-stack)
-10. [Repository structure](#repository-structure)
-11. [Reproducing the work](#reproducing-the-work)
-12. [Limitations](#limitations)
-13. [Proposed work](#proposed-work)
-14. [What fine-tuning on the target data requires](#what-fine-tuning-on-the-target-data-requires)
-15. [References](#references)
+1. [Motivation](#1-motivation)
+2. [Research question](#2-research-question)
+3. [Data](#3-data)
+4. [Method](#4-method)
+5. [Results: Duke source domain](#5-results-duke-source-domain)
+6. [Results: target domain under domain shift](#6-results-target-domain-under-domain-shift)
+7. [Tech stack](#7-tech-stack)
+8. [Repository layout](#8-repository-layout)
+9. [Reproducing](#9-reproducing)
+10. [Limitations](#10-limitations)
+11. [Proposed work](#11-proposed-work)
+12. [What target fine-tuning requires](#12-what-target-fine-tuning-requires)
+13. [References and acknowledgements](#13-references-and-acknowledgements)
 
 ---
 
-## Why the RNFL
+## 1. Motivation
 
-The RNFL is the innermost layer of the retina. It is bounded above by the **inner limiting membrane (ILM)** and below by the **NFL / ganglion-cell-layer (GCL) interface**. Its thickness is used clinically to monitor optic-nerve diseases such as glaucoma. Tracing it by hand on every B-scan is slow, so automatic segmentation is useful as long as it can be trusted on the scanner it is actually used on.
+The RNFL is the innermost layer of the retina, bounded above by the **inner limiting membrane (ILM)** and below by the **NFL / ganglion-cell-layer (GCL) interface**. Its thickness is a standard measure for monitoring optic-nerve disease such as glaucoma. Automatic segmentation can make this measurement routine, but only if the model works on the scanner it is actually used with, not just on its benchmark.
 
 ```
    vitreous (dark)
-   ─────────────── ILM            y_U(x)
-   │     RNFL    │   t(x) = y_L(x) − y_U(x)   (vertical pixels)
-   ─────────────── NFL/GCL         y_L(x)
+   ──────────────────── ILM          y_U(x)
+   │       RNFL       │   t(x) = y_L(x) − y_U(x)   (vertical pixels)
+   ──────────────────── NFL/GCL      y_L(x)
    deeper retina
 ```
 
-## Research question
+## 2. Research question
 
-> Can a model trained on expert-labelled Duke OCT scans segment the NFL on held-out Duke subjects, and how does it behave on a separate collection with different image characteristics and no expert labels?
+> Can a model trained on expert-labelled Duke OCT scans segment the NFL on unseen Duke subjects, and how does that same frozen model behave on a separate clinical collection with different image characteristics and no expert labels?
 
-These are two different questions. The Duke metrics measure **accuracy** against expert labels. The target diagnostics measure **output structure and failure patterns**, because the target has no reference masks.
+The first half is answered with **accuracy** metrics. The second half can only be answered with **diagnostics of output shape** until expert target labels exist.
 
-## Datasets
+## 3. Data
 
 | Property | Duke (source) | Target collection |
 |---|---|---|
 | Role | Train / validation / held-out test | Transfer and structural inspection |
-| Size | 110 annotated B-scans (11 per subject) | 1,025 BMP files (20- and 24-scan pilots decoded) |
-| Grouping | 10 subjects (`Subject_01–10.mat`) | Subject / eye / volume not established |
-| Image size | 496 × 768 | 800 × 1,004 (palette-mode BMP) |
+| Size | 110 annotated B-scans (11 per subject) | 1,025 BMP files; 20- and 24-scan pilots fully decoded |
+| Grouping | 10 subjects (`Subject_01–10.mat`) | Patient / eye / volume not established |
+| Image size | 496 × 768 | 800 × 1,004, palette-mode BMP |
 | Labels | `manualLayers1`: boundary 0 = ILM, boundary 1 = NFL/GCL | **None** |
 | Pixel spacing | Not established in this record | Not established |
 
-- **Duke:** the public 2015 DME OCT dataset by Chiu et al. ([DOI 10.1364/BOE.6.001172](https://doi.org/10.1364/BOE.6.001172)). Only expert-1 boundaries were used.
-- **Target:** private research scans provided for this project by a collaborating clinician. **They are not included in this repository.**
+- **Duke:** the public 2015 DME dataset of Chiu et al. ([DOI](https://doi.org/10.1364/BOE.6.001172)). Only expert-1 boundaries were used.
+- **Target:** private research scans provided by a collaborating clinician. They are **not distributed** with this repository.
+- **Palette decoding:** target BMPs store indices into a colour table. The pipeline decodes the palette to true 8-bit grayscale and records hashes in a manifest. Raw indices are never used as intensities, because the two differ on these files.
 
-## Pipeline architecture
+## 4. Method
 
-```
- SOURCE (labelled)                                   TARGET (unlabelled)
- ─────────────────                                   ───────────────────
- Duke .mat boundaries                                Palette BMP (800 × 1,004)
-        │ MATLAB 1-based → 0-based                          │ palette decode → 8-bit gray
-        │ validity checks per column                        │ manifest + hashes
-        ▼                                                   ▼
- Mask rasterisation (half-open, ignore=2)            Inference with frozen model
-        │                                             (native  or  resized 496 × 622)
-        ▼                                                   │
- Subject-separated split (seed 42)                          ▼
-        │                                            Image-derived surface gate (DP path)
-        ▼                                                   │
- nnU-Net v2  2D  training (250 epochs)                      ▼
-        │                                            Per-column topology diagnostics
-        ▼                                            (single / multiple / empty)
- Per-column run extraction → ILM, NFL/GCL, t(x)             │
-        │                                                   ▼
-        ▼                                            Side experiments: reflected context,
- Dice · boundary MAE · thickness MAE · coverage      SAM 2.1 prompts + refinement, CLAHE, crops
-```
+### 4.1 End-to-end pipeline
 
-### 1. Boundary-to-mask conversion
-- MATLAB coordinates are 1-based, so `y₀ = y_MATLAB − 1`.
-- A column is valid only if both boundaries are finite, inside the image and in the correct order.
-- Foreground uses a **half-open interval**: `y_U ≤ y < y_L`, so the pixel count equals `y_L − y_U`.
-- Labels: `0` = background, `1` = NFL, `2` = **ignore**. Label 2 covers unlabelled or invalid columns and is excluded from the loss, so unlabelled regions are never taught as background.
-- Audit: no crossed top/bottom pairs among the 110 exported scans.
+<p align="center"><img src="docs/figures/pipeline.png" width="950" alt="Two-lane pipeline: supervised Duke phase and transfer phase on target scans"></p>
 
-### 2. Subject-separated split
-Frozen in `configs/subject_split.json` with seed 42. No subject appears in two partitions, because slices from the same person share anatomy and acquisition characteristics.
+The Duke model's best checkpoint is frozen and reused on the target scans **without retraining**. Every target experiment changes only the input or the post-processing.
+
+### 4.2 From expert boundaries to training masks
+
+<p align="center"><img src="docs/figures/mask_and_topology.png" width="950" alt="Mask encoding with ignore label and per-column topology classification"></p>
+
+- **Index shift:** MATLAB boundary rows are 1-based, so `y₀ = y_MATLAB − 1`.
+- **Validity:** a column is labelled only if both boundaries are finite, inside the image and correctly ordered.
+- **Half-open interval:** `y_U ≤ y < y_L`, so the number of foreground pixels equals the thickness `y_L − y_U`.
+- **Ignore label `2`:** unlabelled or invalid columns are excluded from the loss rather than taught as background.
+- **Audit:** no crossed boundary pairs among the 110 exported scans.
+
+The **same per-column rule** (right panel) turns a predicted mask back into boundaries. A column with one run gives a thickness; a column with zero or several runs is kept as a visible failure, never silently "fixed".
+
+### 4.3 Subject-separated split
 
 | Partition | Subjects | Scans | Use |
 |---|---|---:|---|
 | Train | 01, 03, 04, 06, 07, 08 | 66 | Weight fitting |
-| Validation | 05, 10 | 22 | Checkpoint selection |
+| Validation | 05, 10 | 22 | Checkpoint selection only |
 | Test | 02, 09 | 22 | Final held-out evaluation |
 
-### 3. Prediction-to-boundary extraction
-Each predicted column is scanned for contiguous foreground runs:
+The split is frozen in `configs/subject_split.json` with seed 42. No person appears in two partitions, because B-scans from one eye share anatomy and acquisition characteristics, and splitting by image would inflate the scores.
 
-| Runs | Meaning | Thickness |
-|---:|---|---|
-| 0 | Empty | Undefined |
-| 1 | Single interval | `top = first row`, `bottom = exclusive end` |
-| ≥ 2 | Multiple / ambiguous | Undefined (no silent "largest component" choice) |
+### 4.4 Network
 
-Failure states are preserved rather than hidden. This is also the basis of the target topology diagnostics.
-
-### 4. Image-derived surface gate (target post-processing)
-This step traces the retina's top surface from the image, then keeps only mask runs that start on it.
-
-1. **Evidence map:** Gaussian blur (σ = 1.5, used for the surface estimate only), 1st–99th percentile normalisation, then `e(x,y) = c(x,y) · g₊(x,y)`. Here `c` is the dark-to-bright contrast between 10 rows above and 10 rows below the pixel, and `g₊` is the positive vertical gradient.
-2. **Cost:** `q(x,y) = 1 − e(x,y) + 0.08 · y/H`. The depth term favours the upper edge when two edges score equally.
-3. **Dynamic-programming path:**
-   `D(x,y) = q(x,y) + min_{|y−y′|≤4} [ D(x−1,y′) + 0.05·|y−y′| ]`
-   The maximum step is 4 rows per column, and the first and last 12 rows are excluded. Backtracking gives one smooth surface line across the scan.
-4. **Gate:** a run is kept only if surface evidence ≥ 0.12, the run starts within 5 px of the path, and exactly one run matches. Each column is labelled `retained`, `weak_surface`, `no_foreground`, `no_surface_match` or `ambiguous`.
-
-This is hand-tuned post-processing, not a trained ILM detector, and it can delete real NFL pixels.
-
-## Model
+<p align="center"><img src="docs/figures/unet.png" width="950" alt="Eight-stage 2D U-Net with skip connections"></p>
 
 | Setting | Value |
 |---|---|
-| Framework | nnU-Net v2.8.1 (`Dataset501_DukeNFL`) |
+| Framework / dataset | nnU-Net v2.8.1 / `Dataset501_DukeNFL` |
 | Plan / configuration / fold | `nnUNetPlans` / `2d` / fold 0 |
 | Trainer | `nnUNetTrainer_250epochs` (250 epochs × 250 iterations) |
-| Network | 2D PlainConvUNet, 8 stages, widths 32 → 64 → 128 → 256 → 512 → 512 → 512 → 512 |
-| Blocks | Two 3 × 3 convolutions per stage, InstanceNorm2d, LeakyReLU, skip connections |
-| Input normalisation | Z-score |
-| Patch / batch | 512 × 768 / 4 (496-row images are padded, not stretched) |
+| Blocks | Two 3 × 3 convolutions per stage, InstanceNorm2d, LeakyReLU |
+| Input | 1-channel OCT, z-score normalised; patch 512 × 768 (496-row scans are padded, never stretched); batch 4 |
 | Loss | Dice + cross-entropy, ignore label excluded |
-| Checkpoint | `checkpoint_best.pth`, chosen on validation only |
-| Hardware | NVIDIA L40 (shared, PBS-scheduled HPC) |
+| Checkpoint | `checkpoint_best.pth`, selected on validation only |
+| Hardware | NVIDIA L40 on a shared, PBS-scheduled HPC cluster |
 
-The model predicts an NFL **region**, not two curves, so both boundaries are learned jointly. The architecture is nnU-Net's self-configured U-Net; no new CNN was designed.
+The architecture is nnU-Net's self-configured U-Net, not a new CNN. Predicting a **region** rather than two curves lets the network learn both boundaries jointly.
 
-## Evaluation
+### 4.5 Image-derived surface gate (target post-processing)
 
-- **Dice:** `2|P ∩ G| / (|P| + |G|)`, the mean of per-scan values.
-- **Boundary MAE:** ILM and NFL/GCL errors, in pixels.
-- **Thickness MAE and signed bias:** on `t(x) = y_L(x) − y_U(x)`.
-- **Coverage:** the share of valid expert columns where the prediction has exactly one run.
+<p align="center"><img src="docs/figures/surface_gate_dp.png" width="950" alt="Evidence map, dynamic-programming path and gating on a synthetic scan"></p>
 
-Boundary and thickness errors are computed only on columns with a single predicted run, so **coverage is always reported next to them**. All distances are in **pixels**, not micrometres.
+The gate traces the top surface of the retina directly from the image, then keeps only the predicted run that starts on it.
 
-## Results: source domain (Duke)
+1. **Evidence.** After a σ = 1.5 blur (used only for this step) and 1st–99th percentile normalisation, each pixel gets `e = c · g₊`. Here `c` is the dark-to-bright contrast between the 10 rows above and the 10 rows below, and `g₊` is the positive vertical gradient.
+2. **Cost.** `q(x,y) = 1 − e(x,y) + 0.08 · y/H`. The small depth term prefers the upper edge when two edges score equally.
+3. **Dynamic programming.**
 
-Measured against Duke expert annotations.
+   $$D(x,y) = q(x,y) + \min_{|y-y'|\le 4}\big[D(x-1,y') + 0.05\,|y-y'|\big]$$
+
+   Steps are limited to 4 rows per column and the first and last 12 rows are excluded. Backtracking gives one smooth surface across the whole scan, so a single noisy column cannot pull the line onto a deeper bright band.
+4. **Gate.** A run is kept only if surface evidence ≥ 0.12, it starts within **5 px** of the path, and **exactly one** run matches. Every column is labelled `retained`, `weak_surface`, `no_foreground`, `no_surface_match` or `ambiguous`.
+
+The settings are hand-chosen, not learned. The figure above runs those settings on a **synthetic** scan to show each step; real target audits are in [Section 6.3](#63-surface-gate-audit).
+
+### 4.6 Metrics
+
+| Metric | Definition |
+|---|---|
+| Dice | `2|P ∩ G| / (|P| + |G|)`, averaged per scan |
+| Boundary MAE | Mean absolute ILM and NFL/GCL row error |
+| Thickness MAE / bias | Absolute / signed error of `t(x) = y_L − y_U` |
+| Coverage | Share of valid expert columns where the prediction has exactly one run |
+
+Boundary and thickness errors are computed only on single-run columns, so **coverage is always reported beside them**; otherwise dropping hard columns would make the errors look better. All distances are in **pixels**.
+
+---
+
+## 5. Results: Duke source domain
+
+<p align="center"><img src="docs/figures/duke_results.png" width="950" alt="Dice, boundary error and per-subject results on Duke"></p>
 
 | Metric | Validation (22 scans) | Held-out test (22 scans) |
 |---|---:|---:|
 | Mean Dice | 0.8702 | **0.8905** |
 | ILM MAE | 0.9835 px | 1.0660 px |
 | NFL/GCL MAE | 1.5138 px | 1.1043 px |
-| Thickness MAE | 1.6496 px | 1.3639 px |
+| Thickness MAE | 1.6496 px | **1.3639 px** |
 | Signed thickness bias | +0.1019 px | +0.2696 px |
 | Coverage | 99.7183% | 99.6381% |
 
-Per test subject:
+- **Two metrics, two stories.** Subject 09 has the *lower* Dice (0.8743 vs 0.9067) but the *lower* thickness error (1.17 vs 1.56 px). Overlap and thickness capture different kinds of error.
+- **Hardest cases.** The lowest test Dice is 0.7573 (Subject_09_b030). The largest test thickness error is 2.42 px (Subject_02_b010).
+- **Caution.** The test score being above validation does not show better generalisation: it comes from only two subjects, and no confidence interval is available yet (see [P4](#11-proposed-work)).
 
-| Subject | Dice | Thickness MAE | Bias |
-|---|---:|---:|---:|
-| 02 | 0.9067 | 1.5563 px | +0.1932 px |
-| 09 | 0.8743 | 1.1715 px | +0.3460 px |
+---
 
-Subject 09 has the lower Dice but the lower thickness error. Overlap and thickness measure different kinds of error, which is why several metrics are reported.
+## 6. Results: target domain under domain shift
 
-![Duke results](OCT-RTFL_Full_Project_Report_Assets/figures/duke_source_results.svg)
+> [!WARNING]
+> No expert labels exist for these scans. Nothing in this section measures accuracy; it describes **output structure**.
 
-## Results: target domain (domain shift)
+### 6.1 Scale is a large part of the failure
 
-**None of the numbers below is accuracy.** They describe the shape of the output, because the target scans have no expert labels.
-
-### Column topology (20-scan pilot)
+<p align="center"><img src="docs/figures/topology_native_vs_resized.png" width="820" alt="Column topology at native and resized input"></p>
 
 | Input | Single interval | Multiple intervals | Empty |
 |---|---:|---:|---:|
 | Native 800 × 1,004 | 33.19% | **64.11%** | 2.70% |
-| Resized to 496 × 622 (Lanczos) | **67.43%** | 29.95% | 2.62% |
+| Resized 496 × 622 (Lanczos) | **67.43%** | 29.95% | 2.62% |
 
-At native size, the mask often spills into deeper bright bands. Resizing to approximately Duke scale doubles the share of single-interval columns, but resizing also changes texture, sampling and context, so it is not a pure scale test.
+<p align="center"><img src="docs/figures/native_vs_resized_overlay.png" width="820" alt="Native vs resized prediction overlays on target_00056"><br>
+<sub><i>target_00056: at native size the mask also follows a deeper band (74.4% of columns have several runs); at Duke-like scale it stays near the top surface (21.9%).</i></sub></p>
 
-![Native vs resized](OCT-RTFL_Full_Project_Report_Assets/figures/target_scale_comparison.png)
+All 20 pilot scans improved on this measure. Resizing also changes texture, sampling and field of view, so it is not a pure test of scale, and a cleaner mask is not proof of a correct one.
 
-### Surface gate and full-width review
+### 6.2 Full-width review
+
+<p align="center"><img src="docs/figures/fullwidth_review.png" width="950" alt="Full-width overlays and predicted thickness profiles"><br>
+<sub><i>Left: predicted ILM (cyan) and NFL/GCL (orange) from the surface-gated model with 64 reflected columns of edge context added on each side. Right: predicted axial thickness along the scan, with gaps kept. Bottom row: a gap kept in the middle of the scan.</i></sub></p>
 
 | Diagnostic | Result |
 |---|---:|
-| Mean retained-column share | 93.13% |
+| Mean retained-column share | **93.13%** |
 | Scans with 100% retained | 12 / 20 |
-| Largest adjacent lower-boundary step | 70.97 px (target_00569) |
-| Raw foreground removed by the gate (24-scan audit) | mean 16.31% (range 0.35–30.04%) |
-| Columns emptied by the gate | median 7, max 84 |
+| Scans below 80% retained | 5 / 20 |
+| Largest adjacent lower-boundary step | **70.97 px** (target_00569) |
 
-An earlier "keep one broad upper component" filter was **rejected** because it deleted useful superficial fragments.
+A scan can keep 100% of its columns and still contain a large jump in the boundary. That is why the review looks at the whole profile, not just coverage.
 
-### SAM 2.1 and preprocessing experiments (24 scans)
+### 6.3 Surface gate audit
 
-These used **SAM 2.1 Hiera Small**, off the shelf and not fine-tuned, with 8 positive and 16 negative point prompts per scan.
+<table>
+<tr>
+<td><img src="docs/figures/surface_audit_00044.png" alt="Surface audit target_00044"></td>
+<td><img src="docs/figures/surface_audit_01023.png" alt="Surface audit target_01023"></td>
+</tr>
+<tr>
+<td align="center"><sub>target_00044: 19.37% of raw foreground removed, 26 columns emptied</sub></td>
+<td align="center"><sub>target_01023: 14.29% removed, 60 columns emptied</sub></td>
+</tr>
+</table>
+
+Across 24 scans, the gate removed a **mean of 16.31%** of raw foreground (range 0.35–30.04%) and emptied a **median of 7** columns per scan (maximum 84). It reliably removes deep bands, but it can also remove real NFL pixels, which only labels can settle. An earlier "keep the largest upper component" filter was **rejected** because it deleted useful superficial fragments.
+
+### 6.4 SAM 2.1, CLAHE and native-pixel crops
+
+These experiments used **SAM 2.1 Hiera Small**, off the shelf and not fine-tuned on OCT, with 8 positive and 16 negative point prompts per scan on 24 scans. Three inputs were compared: **A** the original image, **B** CLAHE (clip 1.0, 8 × 8 tiles; no denoising, to protect boundaries), and **C** overlapping 512-px native-pixel crops fused with Hann weights.
+
+<p align="center"><img src="docs/figures/abc_topology.png" width="820" alt="Mean empty and multiple-interval columns per method"></p>
+
+<p align="center"><img src="docs/figures/abc_00089.png" width="950" alt="Regional comparison of nnU-Net, SAM original, CLAHE and crops on target_00089"><br>
+<sub><i>target_00089, three regions. From left: surface-gated nnU-Net, SAM on the original image, SAM with CLAHE, SAM on crops. SAM's raw masks fragment, especially around the central dip (middle row).</i></sub></p>
+
+<details>
+<summary><b>More comparisons (target_01023, binary-mask audit)</b></summary>
+<p align="center"><img src="docs/figures/abc_01023.png" width="950" alt="A/B/C comparison on target_01023"></p>
+<p align="center"><img src="docs/figures/sam_vs_nnunet_masks.png" width="950" alt="Binary masks: surface-selected nnU-Net vs raw SAM"></p>
+</details>
 
 | Method | Mean empty | Mean multiple | Positive prompts missed | Image coverage |
 |---|---:|---:|---:|---:|
-| Surface-gated nnU-Net (baseline, not truth) | 4.52% | 0.00% | — | 100% |
-| A: SAM, original image | 16.44% | 19.80% | 50 / 192 | 100% |
-| B: SAM + CLAHE (clip 1.0, 8 × 8) | 13.94% | 20.27% | 44 / 192 | 100% |
-| C: SAM on native-pixel crops | 12.67% | 21.71% | 8 / 192 | 50.30% |
+| Surface-gated nnU-Net (baseline, **not truth**) | 4.52% | 0.00%* | — | 100% |
+| A · SAM, original | 16.44% | 19.80% | 50 / 192 | 100% |
+| B · SAM + CLAHE | 13.94% | 20.27% | 44 / 192 | 100% |
+| C · SAM, crops | 12.67% | 21.71% | 8 / 192 | 50.30% |
 
-- One **SAM refinement pass** (same prompts, with prior logits fed back) reduced multiple-interval columns from **17.43% to 4.63%**, and missed positive prompts from **50 to 32**.
-- No denoising was applied in any experiment, to avoid destroying boundary information.
+<sub>* The gate removes multiple runs by construction, so this zero is not an independent comparison.</sub>
 
-**Takeaway:** each method changes the shape of the output in some way, but none can be ranked by accuracy without target labels.
+- **Refinement.** One SAM pass that fed its own logits back in, with the same prompts, reduced multiple-interval columns from **17.43% to 4.63%** and missed positive prompts from **50 to 32**.
+- **What this does and does not show.** Each method changes the shape of the output in some way, but none can be ranked for accuracy without labels. Crops miss few prompts, but they observe only about half of each image.
 
-## Tech stack
+---
+
+## 7. Tech stack
 
 | Area | Tools |
 |---|---|
-| Language | Python 3.10 |
-| Segmentation | nnU-Net v2.8.1, PyTorch 2.5.1 (CUDA 12.1) |
+| Deep learning | PyTorch 2.5.1 (CUDA 12.1), nnU-Net v2.8.1 |
 | Foundation model | SAM 2.1 Hiera Small (`sam2.1_hiera_s.yaml`) |
-| Image processing | NumPy, OpenCV 4.10 (CLAHE), Pillow (palette BMP decoding), SciPy (`.mat` loading) |
-| Compute | NVIDIA L40 GPUs on a PBS-managed HPC cluster |
-| Analysis and review | Jupyter notebooks, CSV/JSON run records with hashes |
-| Environment | Conda (`oct_sam` environment) |
+| Image processing | NumPy, OpenCV 4.10 (CLAHE), palette-BMP decoding, MATLAB `.mat` loading |
+| Algorithms | Dynamic-programming surface tracing, per-column run extraction, Hann-weighted logit fusion |
+| Compute | NVIDIA L40 GPUs, PBS batch scheduling on a shared HPC cluster |
+| Reproducibility | Frozen subject split (seed 42), CSV/JSON run records, SHA-256 hashes for inputs, prompts and checkpoints |
+| Review | Jupyter notebooks, matplotlib |
 
-## Repository structure
+## 8. Repository layout
 
 ```
 OCT-RTFL/
-├── configs/                 subject_split.json, nnunet_paths.sh, project.json
+├── configs/                     subject_split.json · nnunet_paths.sh · project.json
 ├── src/
-│   ├── data/prepare_nnunet.py           Duke .mat → nnU-Net masks (ignore label)
-│   ├── utils/audit_project.py           data / runtime / GPU audit
+│   ├── data/prepare_nnunet.py           Duke .mat → nnU-Net masks with ignore label
+│   ├── utils/audit_project.py           data, runtime and GPU audit
 │   ├── run_automatic_nnunet_probe.py    target inference + surface gate
 │   ├── run_automatic_sam_probe.py       SAM 2.1 point prompts
 │   ├── run_automatic_sam_refinement_once.py
-│   ├── run_oct_abc.py, experiment_support.py   original / CLAHE / crop experiment
-│   └── prepare_abc_job.py, prepare_sam_refinement_job.py
-├── jobs/                    PBS scripts (audit, train, test, probes)
-├── notebooks/               source review, target review, annotation, SAM probe
-├── duke_dataset/            Duke 2015 data (download separately)
-├── raw_data/                target scans (private, not distributed)
-├── nnUNet_raw/  nnUNet_preprocessed/  nnUNet_results/
-└── outputs/                 predictions, reviews, audits, logs
+│   ├── run_oct_abc.py · experiment_support.py   original / CLAHE / crops
+│   └── prepare_abc_job.py · prepare_sam_refinement_job.py
+├── jobs/                        PBS scripts: audit, train, test, probes
+├── notebooks/                   source review · target review · annotation · SAM probe
+├── docs/figures/                figures used in this README
+├── duke_dataset/                Duke 2015 data (download separately)
+├── raw_data/                    target scans (private, not distributed)
+├── nnUNet_raw/ · nnUNet_preprocessed/ · nnUNet_results/
+└── outputs/                     predictions, reviews, audits, logs
 ```
 
-The `OCT-RTFL_Full_Project_Report_Assets/` folder in this handoff holds the report figures and evidence files (`comparison_summary.csv`, `mask_audit_surface_selection.csv`, `abc_run_record.json` and others).
-
-## Reproducing the work
+## 9. Reproducing
 
 ```bash
-# 1. Environment
 conda create -n oct_sam python=3.10 -y && conda activate oct_sam
 pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cu121
-pip install nnunetv2==2.8.1 opencv-python==4.10.0.84 scipy pillow
+pip install nnunetv2==2.8.1 opencv-python numpy scipy pillow matplotlib
 ```
 
 ```bash
-# 2. nnU-Net paths
-source configs/nnunet_paths.sh   # sets nnUNet_raw, nnUNet_preprocessed, nnUNet_results
-```
-
-```bash
-# 3. Convert Duke boundaries to masks
-python src/data/prepare_nnunet.py
-```
-
-```bash
-# 4. Plan, preprocess and train
+source configs/nnunet_paths.sh                 # nnUNet_raw / _preprocessed / _results
+python src/data/prepare_nnunet.py              # Duke boundaries → masks (ignore = 2)
 nnUNetv2_plan_and_preprocess -d 501 --verify_dataset_integrity
 nnUNetv2_train 501 2d 0 -tr nnUNetTrainer_250epochs
 ```
 
 ```bash
-# 5. Predict on the held-out subjects
 nnUNetv2_predict -i <test_images> -o <out_dir> -d 501 -c 2d -f 0 \
   -tr nnUNetTrainer_250epochs -chk checkpoint_best.pth
 ```
 
-The trained checkpoint and the target scans are not distributed. The Duke data must be downloaded from its original source.
+The trained checkpoint and the target scans are not distributed. The Duke data must be obtained from its original source.
 
-## Limitations
+## 10. Limitations
 
-- **No target ground truth.** Every target figure is a structural diagnostic, and plausibility judgements come from visual review by non-expert team members.
-- **Small source test set.** Two held-out subjects (22 scans) and a single split, with no confidence intervals.
-- **Pixels only.** No scanner calibration exists, so thickness cannot be given in micrometres.
-- **2D only.** Each B-scan is segmented independently; there is no 3D volume context.
-- **Unknown target grouping.** Patient, eye and volume mapping are not established, so a clean target split is not yet possible.
-- **Surface gate.** Its thresholds are hand-set; it can remove real NFL and cannot fix a wrong lower boundary.
-- **Approximate resizing.** The 496 × 622 size approximates Duke scale and also changes texture and context.
-- **SAM was not adapted to OCT.** The crop experiment observed only about 50% of each image.
-- **Single expert annotator** on Duke (`manualLayers1`), so there is no inter-grader agreement.
-- **No clinical validation.** Research use only.
+| Limitation | Consequence |
+|---|---|
+| No expert labels on target scans | Target results are structural only; plausibility judgements come from visual review by non-expert team members |
+| Two held-out Duke subjects, one split | No confidence interval on Dice |
+| No pixel-spacing calibration | Thickness is in pixels, not micrometres |
+| 2D B-scans only | No volumetric (3D) context |
+| Target patient / eye grouping unknown | A leak-free target split is not yet possible |
+| Hand-set surface-gate thresholds | Can delete real NFL; cannot repair a wrong lower boundary |
+| Approximate 496 × 622 resize | Mixes scale with texture and context changes |
+| SAM not adapted to OCT; crops cover ~50% | SAM results are behavioural probes only |
+| Single Duke annotator (`manualLayers1`) | No inter-grader agreement |
+| No clinical validation | Research use only |
 
-## Proposed work
+## 11. Proposed work
 
-These are hypotheses to test, not results.
+<p align="center"><img src="docs/figures/roadmap.png" width="900" alt="Dependency map of proposed experiments P1 to P6"></p>
 
 | ID | Experiment | Method | Expected outcome (hypothesis) | Done when |
 |---|---|---|---|---|
-| **P1** | Expert reference set | An ophthalmologist traces ILM and NFL/GCL on 20–30 target scans using the annotation toolkit; a subset is traced twice | First target ground truth; grader agreement sets a realistic accuracy ceiling | ≥ 20 labelled scans; inter-grader difference reported in px |
-| **P2** | Re-score existing outputs | Score native, resized, gated, SAM and A/B/C masks against the P1 labels | Diagnostics become accuracy; resized + gated nnU-Net expected to rank highest | Ranked comparison, with coverage beside every error |
-| **P3** | Target fine-tuning | Confirm subject/eye grouping, then fine-tune nnU-Net on a subject-separated target split | Multiple-interval columns fall well below 29.95%; target Dice moves toward source level | Target Dice and thickness MAE on held-out target subjects |
-| **P4** | Stronger source evaluation | 5-fold subject-level cross-validation on Duke with bootstrap confidence intervals | A Dice range in place of one value from two subjects | Mean and 95% CI across folds |
-| **P5** | Physical calibration | Obtain axial and lateral pixel spacing for both scanners | Thickness in µm; scale-matched resizing in place of the approximation | Verified spacing documented for both datasets |
-| **P6** | Topology-aware model | Boundary-regression or ordered-surface model | Removes the need for the post-hoc gate | No multiple-interval columns by construction; accuracy compared with P3 |
+| **P1** | Expert reference set | An ophthalmologist traces ILM and NFL/GCL on 20–30 target scans using the annotation toolkit; a subset is traced twice | First target ground truth; grader agreement sets a realistic accuracy ceiling | ≥ 20 labelled scans; inter-grader difference in px |
+| **P2** | Re-score existing outputs | Score native, resized, gated, SAM and A/B/C masks against P1 | Diagnostics become accuracy; resized + gated nnU-Net expected to rank highest | Ranked comparison, with coverage beside every error |
+| **P3** | Target fine-tuning | Confirm grouping, then fine-tune nnU-Net on a subject-separated target split | Multiple-interval columns well below 29.95%; target Dice approaches source level | Target Dice and thickness MAE on held-out target subjects |
+| **P4** | Stronger source evaluation | 5-fold subject-level cross-validation with bootstrap CIs | A Dice range in place of one value from two subjects | Mean and 95% CI across folds |
+| **P5** | Physical calibration | Axial and lateral pixel spacing for both scanners | Thickness in µm; scale-matched resizing | Verified spacing for both datasets |
+| **P6** | Topology-aware model | Boundary-regression or ordered-surface model | No need for the post-hoc gate | No multiple runs by construction; compared with P3 |
 
-**Annotation toolkit (built, not yet used on real scans).** It creates palette-safe image exports and blank per-column ILM and NFL/GCL templates, with manifests, hashes and an annotation protocol. It never pre-fills labels from model output. So far it has only been tested on synthetic fixtures.
+**Annotation toolkit (built, not yet used on real scans).** It produces palette-safe exports and blank per-column ILM and NFL/GCL templates, with manifests, hashes and an annotation protocol. It never pre-fills labels from model output. It has been verified on synthetic fixtures only.
 
-## What fine-tuning on the target data requires
+## 12. What target fine-tuning requires
 
-### Data
-1. **Expert labels:** ILM and NFL/GCL boundary rows per column (or full masks) from a trained grader. Aim for at least 20–30 scans for a first evaluation and more for training, spread across patients and anatomy (for example, fovea and optic-disc regions).
-2. **Grader agreement:** a subset traced twice, by two graders or one grader twice, to know the best accuracy that can realistically be expected.
-3. **Patient, eye and volume IDs:** needed for a subject-separated train, validation and test split. Without them, scans from one person can leak across splits and inflate the scores.
-4. **Pixel spacing and scanner metadata:** for micrometre thickness and for matching scale to Duke.
-5. **Consent and data-use approval** for the target scans, recorded before any training.
+**Data**
+1. **Expert boundary labels** (ILM and NFL/GCL per column, or full masks): at least 20–30 scans to evaluate, and more to train, spread across patients and regions such as the fovea and the optic disc.
+2. **Grader agreement:** a subset traced twice, so the realistic accuracy ceiling is known.
+3. **Patient, eye and volume IDs**, so the train, validation and test splits are subject-separated.
+4. **Pixel spacing and scanner metadata**, for micrometre thickness and scale matching.
+5. **Consent and data-use approval**, recorded before any training.
 
-### Preparation
-6. Decode the palette BMPs to 8-bit grayscale (never use raw palette indices as intensities), and record hashes in a manifest.
-7. Rasterise the labels with the same rules as Duke: 0-based coordinates, half-open interval, and ignore label `2` for unlabelled or invalid columns. Partly traced scans can still be used this way.
-8. Build a new nnU-Net dataset (for example `Dataset502_TargetNFL`) with its own frozen subject split.
-9. Decide on the input scale: native resolution, or resampled to match Duke using the P5 spacing.
+**Preparation**
 
-### Training
-10. **Option A, fine-tune:** start from the Duke `checkpoint_best.pth`. Move the Duke plans to the new dataset with `nnUNetv2_move_plans_between_datasets` so the network shape matches, then train with `nnUNetv2_train 502 2d 0 -pretrained_weights <checkpoint_best.pth>`, using fewer epochs and a lower learning rate.
-11. **Option B, joint training:** train on Duke and target scans together, so the model keeps its source performance.
-12. Keep the target test subjects untouched until the final evaluation, and report Duke and target metrics side by side to detect forgetting.
-13. **Compute:** one GPU with roughly 24–48 GB of memory (the original run used an NVIDIA L40). The patch is 512 × 768 at batch 4; reduce the batch size if memory is shared.
+6. Palette-decode to 8-bit grayscale and record hashes.
+7. Rasterise labels with the Duke rules: 0-based rows, half-open interval, ignore `2` for unlabelled columns. Partly traced scans remain usable.
+8. Create a new nnU-Net dataset (for example `Dataset502_TargetNFL`) with its own frozen split.
+9. Fix the input scale: native, or resampled with the P5 spacing.
 
-### Evaluation
-14. Report Dice, ILM and NFL/GCL MAE, thickness MAE, signed bias and **coverage** on held-out target subjects. Add confidence intervals, and give values in micrometres once calibrated.
-15. Re-run the topology diagnostics to check whether the surface gate is still needed after fine-tuning.
+**Training**
 
-## References
+10. **Fine-tune:** transfer the Duke plans with `nnUNetv2_move_plans_between_datasets`, then train with `nnUNetv2_train 502 2d 0 -pretrained_weights <checkpoint_best.pth>`, using fewer epochs and a lower learning rate.
+11. **Or train jointly** on Duke and target data, to keep source performance.
+12. Keep the target test subjects untouched until the end. Report Duke and target metrics side by side to detect forgetting.
+13. **Compute:** one GPU in the 24–48 GB class (the original run used an L40), patch 512 × 768, batch 4.
+
+**Evaluation**
+
+14. Report Dice, boundary MAE, thickness MAE, bias and **coverage** with confidence intervals, in µm once calibrated.
+15. Re-run the topology diagnostics to see whether the surface gate is still needed.
+
+## 13. References and acknowledgements
 
 1. Chiu SJ, Allozi R, Mazzia V, et al. "Kernel regression based segmentation of optical coherence tomography images with diabetic macular edema." *Biomedical Optics Express* 6(4):1172, 2015. [DOI](https://doi.org/10.1364/BOE.6.001172)
 2. Isensee F, Jaeger PF, Kohl SAA, Petersen J, Maier-Hein KH. "nnU-Net: a self-configuring method for deep learning-based biomedical image segmentation." *Nature Methods*, 2021. [DOI](https://doi.org/10.1038/s41592-020-01008-z)
 3. Ravi N, Gabeur V, Hu Y-T, et al. "SAM 2: Segment Anything in Images and Videos." arXiv:2408.00714, 2024. [arXiv](https://arxiv.org/abs/2408.00714)
 
-## Acknowledgements
+We thank our supervisors, **Dr. (Mrs.) Akriti Nigam** and **Dr. Abhijit Mustafi**, and **Dr. Raju Poddar**, who initiated the project and provided the target OCT scans.
 
-We thank our supervisors, Dr. (Mrs.) Akriti Nigam and Dr. Abhijit Mustafi, and Dr. Raju Poddar, who initiated the project and provided the target OCT scans.
-
----
-
-*Research prototype. Not for clinical or diagnostic use.*
+<p align="center"><sub>Research prototype. Not for clinical or diagnostic use.</sub></p>
